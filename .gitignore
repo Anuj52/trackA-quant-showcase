@@ -1,0 +1,10 @@
+# Local export script & raw data safeguards (never push data/scripts to GitHub)
+export_data.py
+*.parquet
+*.csv
+node_modules/
+dist/
+__pycache__/
+.DS_Store
+*.log
+*.tsbuildinfo
