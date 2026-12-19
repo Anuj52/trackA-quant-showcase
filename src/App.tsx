@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { Github, Layers, Linkedin } from 'lucide-react';
+import { Activity, BarChart3, Cpu, Github, Layers, Linkedin, ShieldCheck } from 'lucide-react';
 import rawData from './data/showcase.json';
 import { ShowcaseData, VariantId, ViewMode } from './types';
 import { PerformanceStage } from './components/PerformanceStage';
 import { AnnualAndSpecs } from './components/AnnualAndSpecs';
+import { DeepAnalytics } from './components/DeepAnalytics';
 import { RobustnessLab } from './components/RobustnessLab';
 import { PipelineAndLog } from './components/PipelineAndLog';
 
 const DATA = rawData as unknown as ShowcaseData;
+
+type WorkbenchTab = 'overview' | 'analytics' | 'robustness' | 'engine';
 
 const MiniSparkline: React.FC<{ pts: number[]; color: string }> = ({ pts, color }) => {
   const w = 64;
@@ -35,6 +38,7 @@ const MiniSparkline: React.FC<{ pts: number[]; color: string }> = ({ pts, color 
 
 export function App() {
   const [mode, setMode] = useState<ViewMode>('all');
+  const [tab, setTab] = useState<WorkbenchTab>('overview');
   const order: VariantId[] = ['v1', 'v2', 'v3'];
 
   return (
@@ -47,7 +51,7 @@ export function App() {
               AC · 01
             </span>
             <div>
-              <div className="brand-title">Track A Quantitative Showcase</div>
+              <div className="brand-title">Track A Quantitative Workbench</div>
               <div className="brand-sub mono">H TO H Partners LLP Submission · Anuj Chaudhary</div>
             </div>
           </div>
@@ -137,17 +141,51 @@ export function App() {
           </button>
         </div>
 
-        {/* Centerpiece Matte Obsidian Instrument Stage */}
-        <PerformanceStage data={DATA} mode={mode} />
+        {/* Sleek Workbench View Navigation */}
+        <nav className="workbench-nav" aria-label="Analysis views">
+          <button
+            className={tab === 'overview' ? 'active' : ''}
+            onClick={() => setTab('overview')}
+          >
+            <Activity size={14} />
+            Overview
+          </button>
+          <button
+            className={tab === 'analytics' ? 'active' : ''}
+            onClick={() => setTab('analytics')}
+          >
+            <BarChart3 size={14} />
+            Deep Analytics
+            <span className="nav-pill mono">Heatmap · Corr · Dist</span>
+          </button>
+          <button
+            className={tab === 'robustness' ? 'active' : ''}
+            onClick={() => setTab('robustness')}
+          >
+            <ShieldCheck size={14} />
+            Robustness &amp; Audit
+          </button>
+          <button
+            className={tab === 'engine' ? 'active' : ''}
+            onClick={() => setTab('engine')}
+          >
+            <Cpu size={14} />
+            Engine &amp; 15-Ver Log
+          </button>
+        </nav>
 
-        {/* Asymmetric Bento Row: Annual Returns + Variant Spec Sheet */}
-        <AnnualAndSpecs data={DATA} mode={mode} />
+        {tab === 'overview' && (
+          <>
+            <PerformanceStage data={DATA} mode={mode} />
+            <AnnualAndSpecs data={DATA} mode={mode} />
+          </>
+        )}
 
-        {/* Robustness & Overfitting Lab + Dark Telemetry Strip */}
-        <RobustnessLab data={DATA} mode={mode} />
+        {tab === 'analytics' && <DeepAnalytics data={DATA} mode={mode} />}
 
-        {/* 4-Step Engine Pipeline + Compact 15-Version Log */}
-        <PipelineAndLog data={DATA} mode={mode} />
+        {tab === 'robustness' && <RobustnessLab data={DATA} mode={mode} />}
+
+        {tab === 'engine' && <PipelineAndLog data={DATA} mode={mode} />}
 
         <footer className="footer mono">
           <span>

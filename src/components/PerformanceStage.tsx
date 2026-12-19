@@ -12,6 +12,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  computeSliceStats,
+  sliceSeries,
+  TIMEFRAMES,
+  TimeframeKey,
+} from '../lib/analytics';
 import { ShowcaseData, VariantId, ViewMode } from '../types';
 
 interface Props {
@@ -28,103 +34,132 @@ const REGIME_MARKERS = [
 export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
   const [logScale, setLogScale] = useState(true);
   const [showBm, setShowBm] = useState(true);
+  const [tf, setTf] = useState<TimeframeKey>('ALL');
+  const [unit, setUnit] = useState<'base100' | 'pct'>('base100');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const activeVid: VariantId = mode === 'all' ? 'v1' : mode;
   const vInfo = data.variants[activeVid];
   const bm = data.benchmark;
-
   const activeIds: VariantId[] = mode === 'all' ? ['v1', 'v2', 'v3'] : [mode];
 
-  const holdoutStart = useMemo(
-    () => data.series.find((p) => p.h)?.d ?? '2022-07',
-    [data.series],
-  );
-  const lastDate = data.series[data.series.length - 1]?.d ?? '2024-06';
+  const sliced = useMemo(() => sliceSeries(data.series, tf), [data.series, tf]);
 
+  // Rebase equity & recompute drawdown for selected timeframe
+  const chartData = useMemo(() => {
+    const base = sliced[0];
+    const peaks = { v1: 100, v2: 100, v3: 100, bm: 100 };
+    return sliced.map((p) => {
+      const v1 = (p.v1 / base.v1) * 100;
+      const v2 = (p.v2 / base.v2) * 100;
+      const v3 = (p.v3 / base.v3) * 100;
+      const bmV = (p.bm / base.bm) * 100;
+      peaks.v1 = Math.max(peaks.v1, v1);
+      peaks.v2 = Math.max(peaks.v2, v2);
+      peaks.v3 = Math.max(peaks.v3, v3);
+      peaks.bm = Math.max(peaks.bm, bmV);
+      return {
+        ...p,
+        v1_plot: unit === 'pct' ? v1 - 100 : v1,
+        v2_plot: unit === 'pct' ? v2 - 100 : v2,
+        v3_plot: unit === 'pct' ? v3 - 100 : v3,
+        bm_plot: unit === 'pct' ? bmV - 100 : bmV,
+        v1_dd: (v1 / peaks.v1 - 1) * 100,
+        v2_dd: (v2 / peaks.v2 - 1) * 100,
+        v3_dd: (v3 / peaks.v3 - 1) * 100,
+      };
+    });
+  }, [sliced, unit]);
+
+  const liveStats = useMemo(
+    () => computeSliceStats(sliced, activeVid),
+    [sliced, activeVid],
+  );
+  const liveBmStats = useMemo(() => computeSliceStats(sliced, 'bm'), [sliced]);
+
+  // Use exact daily stats from check_my_strategy when viewing Full 17-24
+  const isFull = tf === 'ALL';
+  const dispCagr = isFull ? vInfo.cagr : liveStats.cagr;
+  const dispDd = isFull ? vInfo.max_dd : liveStats.maxDd;
+  const dispSr = isFull ? vInfo.sharpe : liveStats.sharpe;
+  const refCagr = isFull ? bm.cagr : liveBmStats.cagr;
+  const refDd = isFull ? bm.max_dd : liveBmStats.maxDd;
+  const refSr = isFull ? bm.sharpe : liveBmStats.sharpe;
+
+  const holdoutStart = useMemo(
+    () => chartData.find((p) => p.h)?.d ?? null,
+    [chartData],
+  );
+  const lastDate = chartData[chartData.length - 1]?.d ?? '2024-06';
   const regimeKey = `${activeVid}_r` as 'v1_r' | 'v2_r' | 'v3_r';
 
   const avgRegime = useMemo(() => {
-    const n = data.series.length || 1;
+    const n = sliced.length || 1;
     let st = 0;
     let gd = 0;
     let cs = 0;
-    for (const p of data.series) {
+    for (const p of sliced) {
       const [s, g, c] = p[regimeKey];
       st += s;
       gd += g;
       cs += c;
     }
     return { stocks: st / n, gold: gd / n, cash: cs / n };
-  }, [data.series, regimeKey]);
+  }, [sliced, regimeKey]);
 
   const markerPositions = useMemo(() => {
-    const total = data.series.length;
+    const total = sliced.length;
     return REGIME_MARKERS.map((m) => {
-      const idx = data.series.findIndex((p) => p.d >= m.date);
-      return idx >= 0 ? { ...m, pct: ((idx + 0.5) / total) * 100 } : null;
+      const idx = sliced.findIndex((p) => p.d >= m.date && p.d <= lastDate);
+      if (idx < 0 || sliced[idx].d < sliced[0].d) return null;
+      return { ...m, pct: ((idx + 0.5) / total) * 100 };
     }).filter(Boolean) as { date: string; label: string; pct: number }[];
-  }, [data.series]);
+  }, [sliced, lastDate]);
 
-  const deltaCagr = vInfo.cagr - bm.cagr;
-  const deltaDd = vInfo.max_dd - bm.max_dd;
-  const deltaSr = vInfo.sharpe - bm.sharpe;
+  const effectiveLog = logScale && unit === 'base100';
 
   return (
     <section className="stage-card" aria-label="Performance instrument deck">
-      <div className="stage-top">
-        <div className="kpi-strip">
-          <div className="stage-kpi">
-            <span className="lbl">CAGR ({mode === 'all' ? 'v1 Ref' : mode})</span>
-            <span className="val mono">{vInfo.cagr.toFixed(1)}%</span>
-            <span className={`delta mono ${deltaCagr >= 0 ? 'pos' : 'amber'}`}>
-              {deltaCagr >= 0 ? '+' : ''}
-              {deltaCagr.toFixed(1)} pts vs BM
-            </span>
-          </div>
-          <div className="stage-kpi">
-            <span className="lbl">Max Drawdown</span>
-            <span className="val mono">{vInfo.max_dd.toFixed(1)}%</span>
-            <span className={`delta mono ${deltaDd >= 0 ? 'pos' : 'amber'}`}>
-              {deltaDd >= 0 ? '+' : ''}
-              {deltaDd.toFixed(1)} pts vs BM
-            </span>
-          </div>
-          <div className="stage-kpi">
-            <span className="lbl">Sharpe (1x)</span>
-            <span className="val mono">{vInfo.sharpe.toFixed(2)}</span>
-            <span className={`delta mono ${deltaSr >= 0 ? 'pos' : 'amber'}`}>
-              {deltaSr >= 0 ? '+' : ''}
-              {deltaSr.toFixed(2)} vs {bm.sharpe.toFixed(2)}
-            </span>
-          </div>
-          <div className="stage-kpi">
-            <span className="lbl">2x Cost SR</span>
-            <span className="val mono">{vInfo.sharpe_2x.toFixed(2)}</span>
-            <span className="delta mono">{vInfo.cagr_2x.toFixed(1)}% CAGR</span>
-          </div>
-          <div className="stage-kpi">
-            <span className="lbl">Turnover</span>
-            <span className="val mono">{vInfo.turnover.toFixed(1)}x</span>
-            <span className="delta mono">per year</span>
-          </div>
-          <div className="stage-kpi">
-            <span className="lbl">±20% Worst</span>
-            <span className="val mono">{vInfo.sweep_worst.toFixed(2)}</span>
-            <span className="delta mono">med {vInfo.sweep_med.toFixed(2)}</span>
-          </div>
+      {/* Live Timeframe Preset Bar */}
+      <div className="stage-tf-bar">
+        <div className="seg" role="group" aria-label="Timeframe presets">
+          {TIMEFRAMES.map((item) => (
+            <button
+              key={item.key}
+              className={tf === item.key ? 'active' : ''}
+              onClick={() => setTf(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
 
         <div className="stage-controls">
+          <div className="seg" role="group" aria-label="Unit toggle">
+            <button
+              className={unit === 'base100' ? 'active' : ''}
+              onClick={() => setUnit('base100')}
+            >
+              100 Base
+            </button>
+            <button
+              className={unit === 'pct' ? 'active' : ''}
+              onClick={() => setUnit('pct')}
+            >
+              % Return
+            </button>
+          </div>
           <div className="seg" role="group" aria-label="Scale toggle">
             <button
-              className={logScale ? 'active' : ''}
+              className={effectiveLog ? 'active' : ''}
+              disabled={unit === 'pct'}
+              style={{ opacity: unit === 'pct' ? 0.35 : 1 }}
               onClick={() => setLogScale(true)}
             >
               Log
             </button>
             <button
-              className={!logScale ? 'active' : ''}
+              className={!effectiveLog ? 'active' : ''}
               onClick={() => setLogScale(false)}
             >
               Linear
@@ -138,14 +173,67 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
               className="legend-swatch dashed"
               style={{ width: 12, borderTopColor: showBm ? '#A1A6AF' : '#555B66' }}
             />
-            Benchmark
+            BM
           </button>
+        </div>
+      </div>
+
+      {/* Live Recomputed KPI Readout Strip */}
+      <div className="stage-top">
+        <div className="kpi-strip">
+          <div className="stage-kpi">
+            <span className="lbl">{isFull ? `CAGR (${activeVid})` : `Ann. CAGR (${tf})`}</span>
+            <span className="val mono">{dispCagr.toFixed(1)}%</span>
+            <span className={`delta mono ${dispCagr - refCagr >= 0 ? 'pos' : 'amber'}`}>
+              {dispCagr - refCagr >= 0 ? '+' : ''}
+              {(dispCagr - refCagr).toFixed(1)} pts vs BM
+            </span>
+          </div>
+          <div className="stage-kpi">
+            <span className="lbl">Max Drawdown</span>
+            <span className="val mono">{dispDd.toFixed(1)}%</span>
+            <span className={`delta mono ${dispDd - refDd >= 0 ? 'pos' : 'amber'}`}>
+              {dispDd - refDd >= 0 ? '+' : ''}
+              {(dispDd - refDd).toFixed(1)} pts vs BM
+            </span>
+          </div>
+          <div className="stage-kpi">
+            <span className="lbl">{isFull ? 'Sharpe (Daily)' : 'Sharpe (Monthly)'}</span>
+            <span className="val mono">{dispSr.toFixed(2)}</span>
+            <span className={`delta mono ${dispSr - refSr >= 0 ? 'pos' : 'amber'}`}>
+              {dispSr - refSr >= 0 ? '+' : ''}
+              {(dispSr - refSr).toFixed(2)} vs {refSr.toFixed(2)}
+            </span>
+          </div>
+          <div className="stage-kpi">
+            <span className="lbl">Total Return</span>
+            <span className="val mono">+{liveStats.totalRet.toFixed(0)}%</span>
+            <span className="delta mono">{liveStats.months} months · vol {liveStats.vol.toFixed(1)}%</span>
+          </div>
+          <div className="stage-kpi">
+            <span className="lbl">Win Months</span>
+            <span className="val mono">{liveStats.winRate.toFixed(0)}%</span>
+            <span className="delta mono">
+              best +{liveStats.bestMonth.toFixed(1)}% / {liveStats.worstMonth.toFixed(1)}%
+            </span>
+          </div>
+          <div className="stage-kpi">
+            <span className="lbl">{isFull ? '2x Cost SR' : 'BM Return'}</span>
+            <span className="val mono">
+              {isFull ? vInfo.sharpe_2x.toFixed(2) : `+${liveBmStats.totalRet.toFixed(0)}%`}
+            </span>
+            <span className="delta mono">
+              {isFull ? `turn ${vInfo.turnover.toFixed(1)}x/yr` : `vol ${liveBmStats.vol.toFixed(1)}%`}
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Equity Curve */}
       <div className="stage-chart-title">
-        <span>Equity Growth · Base = 100 · Monthly (2017–2024 H1)</span>
+        <span>
+          Equity Curve · {unit === 'base100' ? 'Rebased = 100' : 'Cumulative %'} · {sliced[0].d} → {lastDate}
+        </span>
         <div className="stage-legend">
           {activeIds.map((vid) => (
             <span key={vid} className="legend-item">
@@ -159,7 +247,7 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
           {showBm && (
             <span className="legend-item">
               <i className="legend-swatch dashed" />
-              H TO H BM (annualized ref)
+              H TO H BM
             </span>
           )}
         </div>
@@ -168,25 +256,30 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
       <div style={{ width: '100%', height: 280 }}>
         <ResponsiveContainer>
           <LineChart
-            data={data.series}
+            data={chartData}
             syncId="perf-stage"
             margin={{ top: 8, right: 14, left: 0, bottom: 2 }}
           >
             <CartesianGrid stroke="#1E222A" strokeDasharray="2 4" vertical={false} />
-            <ReferenceArea
-              x1={holdoutStart}
-              x2={lastDate}
-              fill="#3B82F6"
-              fillOpacity={0.07}
-              label={{
-                value: 'HOLDOUT 22H2–24H1',
-                position: 'insideTopRight',
-                fill: '#7E8796',
-                fontSize: 9.5,
-                fontFamily: 'JetBrains Mono',
-                offset: 8,
-              }}
-            />
+            {holdoutStart && (
+              <ReferenceArea
+                x1={holdoutStart}
+                x2={lastDate}
+                fill="#3B82F6"
+                fillOpacity={0.07}
+                label={{
+                  value: 'HOLDOUT 22H2–24H1',
+                  position: 'insideTopRight',
+                  fill: '#7E8796',
+                  fontSize: 9.5,
+                  fontFamily: 'JetBrains Mono',
+                  offset: 8,
+                }}
+              />
+            )}
+            {unit === 'pct' && (
+              <ReferenceLine y={0} stroke="#3D434F" strokeDasharray="3 3" />
+            )}
             <XAxis
               dataKey="d"
               tick={{ fill: '#6F7580', fontSize: 10, fontFamily: 'JetBrains Mono' }}
@@ -195,13 +288,19 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
               minTickGap={42}
             />
             <YAxis
-              scale={logScale ? 'log' : 'auto'}
-              domain={logScale ? ['auto', 'auto'] : [0, 'auto']}
+              scale={effectiveLog ? 'log' : 'auto'}
+              domain={effectiveLog ? ['auto', 'auto'] : ['auto', 'auto']}
               tick={{ fill: '#6F7580', fontSize: 10, fontFamily: 'JetBrains Mono' }}
               tickLine={false}
               axisLine={false}
-              width={48}
-              tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`)}
+              width={52}
+              tickFormatter={(v: number) =>
+                unit === 'pct'
+                  ? `${v >= 0 ? '+' : ''}${Math.round(v)}%`
+                  : v >= 1000
+                  ? `${(v / 1000).toFixed(1)}k`
+                  : `${Math.round(v)}`
+              }
             />
             <Tooltip
               cursor={{ stroke: '#3D434F', strokeWidth: 1 }}
@@ -215,10 +314,12 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
                     </div>
                     {payload.map((entry) => (
                       <div key={entry.dataKey as string} className="glass-tip-row">
-                        <span style={{ color: entry.color }}>
-                          {entry.name}
-                        </span>
-                        <strong>{Number(entry.value).toFixed(1)}</strong>
+                        <span style={{ color: entry.color }}>{entry.name}</span>
+                        <strong>
+                          {unit === 'pct'
+                            ? `${Number(entry.value) >= 0 ? '+' : ''}${Number(entry.value).toFixed(1)}%`
+                            : Number(entry.value).toFixed(1)}
+                        </strong>
                       </div>
                     ))}
                   </div>
@@ -228,7 +329,7 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
             {showBm && (
               <Line
                 type="monotone"
-                dataKey="bm"
+                dataKey="bm_plot"
                 name="H TO H BM"
                 stroke="#8A8F98"
                 strokeWidth={1.6}
@@ -241,7 +342,7 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
               <Line
                 key={vid}
                 type="monotone"
-                dataKey={vid}
+                dataKey={`${vid}_plot`}
                 name={`${vid} (${data.variants[vid].label})`}
                 stroke={data.variants[vid].colorDark}
                 strokeWidth={mode === 'all' && vid !== 'v1' ? 1.9 : 2.3}
@@ -258,31 +359,33 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
 
       {/* Integrated Underwater Drawdown Track */}
       <div className="stage-chart-title">
-        <span>Underwater Drawdown (%) · Dashed Line = BM MaxDD ({bm.max_dd.toFixed(1)}%)</span>
+        <span>Underwater Drawdown (%) · Rebased to {sliced[0].d} · Dashed = Full BM MaxDD ({bm.max_dd.toFixed(1)}%)</span>
       </div>
       <div style={{ width: '100%', height: 112 }}>
         <ResponsiveContainer>
           <AreaChart
-            data={data.series}
+            data={chartData}
             syncId="perf-stage"
             margin={{ top: 4, right: 14, left: 0, bottom: 0 }}
           >
             <CartesianGrid stroke="#1E222A" strokeDasharray="2 4" vertical={false} />
-            <ReferenceArea x1={holdoutStart} x2={lastDate} fill="#3B82F6" fillOpacity={0.05} />
+            {holdoutStart && (
+              <ReferenceArea x1={holdoutStart} x2={lastDate} fill="#3B82F6" fillOpacity={0.05} />
+            )}
             <ReferenceLine
               y={bm.max_dd}
               stroke="#E14B4B"
               strokeDasharray="4 4"
-              strokeOpacity={0.75}
+              strokeOpacity={0.7}
             />
             <XAxis dataKey="d" hide />
             <YAxis
-              domain={[-30, 0]}
-              ticks={[-26.3, -15, 0]}
+              domain={[-28, 0]}
+              ticks={[-26.3, -14, 0]}
               tick={{ fill: '#6F7580', fontSize: 10, fontFamily: 'JetBrains Mono' }}
               tickLine={false}
               axisLine={false}
-              width={48}
+              width={52}
               tickFormatter={(v: number) => `${v}%`}
             />
             <Tooltip
@@ -323,19 +426,19 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
       <div className="regime-wrap">
         <div className="regime-head">
           <span className="mono">
-            REGIME ALLOCATION ({activeVid.toUpperCase()}) · Avg{' '}
+            REGIME ({activeVid.toUpperCase()}) · Avg{' '}
             <strong style={{ color: '#93C5FD' }}>Stocks {avgRegime.stocks.toFixed(0)}%</strong> ·{' '}
             <strong style={{ color: '#D4A349' }}>Gold {avgRegime.gold.toFixed(0)}%</strong> ·{' '}
             <strong style={{ color: '#9CA3AF' }}>Cash {avgRegime.cash.toFixed(0)}%</strong>
           </span>
           <span className="mono" style={{ color: hoverIdx !== null ? '#F5F6F8' : '#7E8796' }}>
             {hoverIdx !== null
-              ? `${data.series[hoverIdx].d} → S ${data.series[hoverIdx][regimeKey][0].toFixed(0)}% · G ${data.series[hoverIdx][regimeKey][1].toFixed(0)}% · C ${data.series[hoverIdx][regimeKey][2].toFixed(0)}%`
-              : 'Hover bar for monthly split'}
+              ? `${sliced[hoverIdx].d} → S ${sliced[hoverIdx][regimeKey][0].toFixed(0)}% · G ${sliced[hoverIdx][regimeKey][1].toFixed(0)}% · C ${sliced[hoverIdx][regimeKey][2].toFixed(0)}%`
+              : 'Hover bar for monthly sleeve split'}
           </span>
         </div>
         <div className="regime-bar" onMouseLeave={() => setHoverIdx(null)}>
-          {data.series.map((p, idx) => {
+          {sliced.map((p, idx) => {
             const [s, g, c] = p[regimeKey];
             const sum = Math.max(s + g + c, 1);
             return (
@@ -351,17 +454,19 @@ export const PerformanceStage: React.FC<Props> = ({ data, mode }) => {
             );
           })}
         </div>
-        <div className="regime-markers mono">
-          {markerPositions.map((m) => (
-            <span
-              key={m.date}
-              className="regime-marker"
-              style={{ left: `${m.pct}%` }}
-            >
-              ▲ {m.label}
-            </span>
-          ))}
-        </div>
+        {markerPositions.length > 0 && (
+          <div className="regime-markers mono">
+            {markerPositions.map((m) => (
+              <span
+                key={m.date}
+                className="regime-marker"
+                style={{ left: `${m.pct}%` }}
+              >
+                ▲ {m.label}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );
